@@ -1,0 +1,18 @@
+# kubectl apply -k infrastructure   (see infrastructure/kubernetes/README.md first: images and secrets)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nexus-aegis
+resources:
+  - kubernetes/namespace.yaml
+  - kubernetes/data.yaml
+  - kubernetes/platform.yaml
+  - kubernetes/backend.yaml
+  - kubernetes/web.yaml
+  - kubernetes/simulator.yaml
+  - kubernetes/network-policy.yaml
+  - kubernetes/ingress.yaml
+configMapGenerator:
+  - name: postgres-init
+    files: [10-init.sh=docker/postgres-init.sh]
+  - name: opa-policies
+    files: [opa/remediation.rego]

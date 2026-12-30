@@ -1,0 +1,7 @@
+line-length = 130
+target-version = "py312"
+[lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+ignore = ["B008"]  # FastAPI dependency defaults
+[lint.per-file-ignores]
+"migrations/versions/*" = ["E501"]  # readable DDL over wrapping

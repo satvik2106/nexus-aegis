@@ -1,0 +1,960 @@
+# The simulated estate: the only telemetry source in this build.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-db
+  labels:
+    app: sim-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-db
+  template:
+    metadata:
+      labels:
+        app: sim-db
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-db
+        image: postgres:16-alpine
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: POSTGRES_USER
+          value: sim
+        - name: POSTGRES_DB
+          value: sim
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pg
+        resources:
+          requests:
+            cpu: 50m
+            memory: 192Mi
+          limits:
+            memory: 192Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 70
+          runAsGroup: 70
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: data
+          mountPath: /var/lib/postgresql/data
+        - name: run
+          mountPath: /var/run/postgresql
+        ports:
+        - containerPort: 5432
+        readinessProbe:
+          exec: &id001
+            command:
+            - pg_isready
+            - -h
+            - 127.0.0.1
+            - -U
+            - sim
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          exec: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: run
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+  strategy:
+    type: Recreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-db
+  labels:
+    app: sim-db
+spec:
+  selector:
+    app: sim-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-redis
+  labels:
+    app: sim-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-redis
+  template:
+    metadata:
+      labels:
+        app: sim-redis
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-redis
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        env: []
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: data
+          mountPath: /data
+        ports:
+        - containerPort: 6379
+        readinessProbe:
+          exec: &id001
+            command:
+            - redis-cli
+            - ping
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          exec: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+  strategy:
+    type: Recreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-redis
+  labels:
+    app: sim-redis
+spec:
+  selector:
+    app: sim-redis
+  ports:
+  - port: 6379
+    targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-postgres
+  labels:
+    app: sim-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-postgres
+  template:
+    metadata:
+      labels:
+        app: sim-postgres
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-postgres
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: postgres
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-postgres
+  labels:
+    app: sim-postgres
+spec:
+  selector:
+    app: sim-postgres
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-message-queue
+  labels:
+    app: sim-message-queue
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-message-queue
+  template:
+    metadata:
+      labels:
+        app: sim-message-queue
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-message-queue
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: message-queue
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-message-queue
+  labels:
+    app: sim-message-queue
+spec:
+  selector:
+    app: sim-message-queue
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-auth-service
+  labels:
+    app: sim-auth-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-auth-service
+  template:
+    metadata:
+      labels:
+        app: sim-auth-service
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-auth-service
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: auth-service
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-auth-service
+  labels:
+    app: sim-auth-service
+spec:
+  selector:
+    app: sim-auth-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-user-service
+  labels:
+    app: sim-user-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-user-service
+  template:
+    metadata:
+      labels:
+        app: sim-user-service
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-user-service
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: user-service
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-user-service
+  labels:
+    app: sim-user-service
+spec:
+  selector:
+    app: sim-user-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-payment-service
+  labels:
+    app: sim-payment-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-payment-service
+  template:
+    metadata:
+      labels:
+        app: sim-payment-service
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-payment-service
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: payment-service
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-payment-service
+  labels:
+    app: sim-payment-service
+spec:
+  selector:
+    app: sim-payment-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-inventory-service
+  labels:
+    app: sim-inventory-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-inventory-service
+  template:
+    metadata:
+      labels:
+        app: sim-inventory-service
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-inventory-service
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: inventory-service
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-inventory-service
+  labels:
+    app: sim-inventory-service
+spec:
+  selector:
+    app: sim-inventory-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-notification-service
+  labels:
+    app: sim-notification-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-notification-service
+  template:
+    metadata:
+      labels:
+        app: sim-notification-service
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-notification-service
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: notification-service
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-notification-service
+  labels:
+    app: sim-notification-service
+spec:
+  selector:
+    app: sim-notification-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-api-gateway
+  labels:
+    app: sim-api-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sim-api-gateway
+  template:
+    metadata:
+      labels:
+        app: sim-api-gateway
+        component: simulator
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sim-api-gateway
+        image: nexus-aegis-sim
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: SIM_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_DB_PASSWORD
+        - name: SIM_DB_URL
+          value: postgresql://sim:$(SIM_DB_PASSWORD)@sim-db:5432/sim
+        - name: SIM_QUEUE_URL
+          value: redis://sim-redis:6379/0
+        - name: SERVICE_ROLE
+          value: api-gateway
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-api-gateway
+  labels:
+    app: sim-api-gateway
+spec:
+  selector:
+    app: sim-api-gateway
+  ports:
+  - port: 8080
+    targetPort: 8080

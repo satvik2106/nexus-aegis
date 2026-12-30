@@ -1,0 +1,49 @@
+# TLS: add a `tls` section and set NEXUS_WEB_ORIGIN/NEXUS_PUBLIC_URL to https so cookies are Secure.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nexus
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: '3600'
+    nginx.ingress.kubernetes.io/proxy-body-size: 20m
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: nexus.localtest.me
+    http:
+      paths:
+      - path: /api
+        pathType: Prefix
+        backend:
+          service:
+            name: api
+            port:
+              number: 8000
+      - path: /.well-known/agent-card.json
+        pathType: Exact
+        backend:
+          service:
+            name: api
+            port:
+              number: 8000
+      - path: /.well-known/oauth-protected-resource
+        pathType: Prefix
+        backend:
+          service:
+            name: mcp
+            port:
+              number: 8100
+      - path: /mcp
+        pathType: Prefix
+        backend:
+          service:
+            name: mcp
+            port:
+              number: 8100
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: web
+            port:
+              number: 3000

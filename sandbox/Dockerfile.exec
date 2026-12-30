@@ -1,0 +1,8 @@
+# The image untrusted candidate code runs in. No network, no secrets, unprivileged user.
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir --disable-pip-version-check pytest==9.2.0 bandit==1.9.2
+COPY execute.py /opt/execute.py
+RUN useradd --no-create-home --uid 10001 sandbox
+USER sandbox
+CMD ["python", "-I", "/opt/execute.py"]

@@ -1,0 +1,80 @@
+{
+  "version": "iforest-20261230-s7",
+  "algorithm": "IsolationForest",
+  "params": {
+    "n_estimators": 200,
+    "max_samples": 4096,
+    "random_state": 7
+  },
+  "features": [
+    "error_rate",
+    "latency_ratio",
+    "traffic_ratio",
+    "memory_slope_mb_min",
+    "cpu_delta"
+  ],
+  "threshold": 0.5795892439938107,
+  "target_false_positive_rate": 0.005,
+  "trained_at": "2026-12-30T15:21:01.475077+00:00",
+  "sklearn_version": "1.10.0",
+  "training": {
+    "series": 40,
+    "samples": 66000,
+    "seed": 7,
+    "labels": "normal only"
+  },
+  "metrics": {
+    "dataset": "synthetic (held out, different seed from training)",
+    "test_samples": 66000,
+    "anomalous_samples": 14197,
+    "isolation_forest": {
+      "precision": 0.9376,
+      "recall": 0.7037,
+      "f1": 0.804,
+      "false_positive_rate": 0.0128,
+      "recall_by_kind": {
+        "latency": 0.4174,
+        "error_burst": 1.0,
+        "memory_leak": 0.2888,
+        "traffic_spike": 0.9983,
+        "outage": 1.0
+      },
+      "roc_auc": 0.9912
+    },
+    "statistical_rules": {
+      "precision": 0.9643,
+      "recall": 0.9291,
+      "f1": 0.9464,
+      "false_positive_rate": 0.0094,
+      "recall_by_kind": {
+        "latency": 1.0,
+        "error_burst": 1.0,
+        "memory_leak": 0.7628,
+        "traffic_spike": 0.9576,
+        "outage": 1.0
+      }
+    },
+    "combined": {
+      "precision": 0.9304,
+      "recall": 0.9547,
+      "f1": 0.9424,
+      "false_positive_rate": 0.0196,
+      "recall_by_kind": {
+        "latency": 1.0,
+        "error_burst": 1.0,
+        "memory_leak": 0.8284,
+        "traffic_spike": 0.9983,
+        "outage": 1.0
+      }
+    },
+    "training_false_positive_rate_combined": 0.0051,
+    "median_detection_delay_s": {
+      "latency": 0.0,
+      "error_burst": 0.0,
+      "memory_leak": 2.0,
+      "traffic_spike": 0.0,
+      "outage": 0.0
+    }
+  },
+  "sha256": "63ff5091c4df943a6c7811c044ea3cebfd990479bac2fe8685026da6df199a69"
+}

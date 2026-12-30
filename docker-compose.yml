@@ -1,0 +1,279 @@
+name: nexus-aegis
+
+x-backend: &backend
+  build: ./backend
+  image: nexus-aegis-backend
+  environment: &backend-env
+    NEXUS_DATABASE_URL: postgresql+asyncpg://nexus_app:${APP_DB_PASSWORD:?run scripts/setup_env.py}@postgres:5432/nexus
+    NEXUS_REDIS_URL: redis://redis:6379/0
+    NEXUS_JWT_SECRET: ${NEXUS_JWT_SECRET:?run scripts/setup_env.py}
+    NEXUS_WEB_ORIGIN: http://localhost:${WEB_PORT:-3000}
+    NEXUS_SMTP_HOST: mailpit
+    NEXUS_SIM_TOKEN: ${SIM_TOKEN:?run scripts/setup_env.py}
+    NEXUS_PUBLIC_URL: http://localhost:${WEB_PORT:-3000}
+    NEXUS_SANDBOX_URL: http://sandbox-runner:8200
+    NEXUS_SANDBOX_TOKEN: ${SANDBOX_TOKEN:?run scripts/setup_env.py}
+    NEXUS_OPA_URL: ${OPA_URL-http://opa:8181}
+    NEXUS_LLM_PROVIDER: ${LLM_PROVIDER:-deterministic}
+    NEXUS_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    NEXUS_OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
+
+x-sim: &sim
+  build: ./simulator
+  image: nexus-aegis-sim
+  mem_limit: 256m
+
+x-sim-env: &sim-env
+  SIM_TOKEN: ${SIM_TOKEN}
+  SIM_DB_URL: postgresql://sim:${SIM_DB_PASSWORD}@sim-postgres:5432/sim
+  SIM_QUEUE_URL: redis://sim-message-queue:6379/0
+
+services:
+  # Simulated estate: its own database and broker, reached only through fault proxies.
+  sim-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sim
+      POSTGRES_PASSWORD: ${SIM_DB_PASSWORD:?run scripts/setup_env.py}
+      POSTGRES_DB: sim
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sim"]
+      interval: 3s
+      retries: 40
+    mem_limit: 192m
+  sim-redis:
+    image: redis:7-alpine
+    mem_limit: 64m
+  sim-postgres:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: postgres }
+    depends_on:
+      sim-db: { condition: service_healthy }
+  sim-message-queue:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: message-queue }
+    depends_on: [sim-redis]
+  sim-auth-service:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: auth-service }
+    depends_on: [sim-postgres]
+  sim-user-service:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: user-service }
+    depends_on: [sim-postgres]
+  sim-payment-service:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: payment-service }
+    depends_on: [sim-postgres, sim-message-queue]
+  sim-inventory-service:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: inventory-service }
+    depends_on: [sim-postgres]
+  sim-notification-service:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: notification-service }
+    depends_on: [sim-message-queue]
+  sim-api-gateway:
+    <<: *sim
+    environment: { <<: *sim-env, SERVICE_ROLE: api-gateway }
+    depends_on: [sim-auth-service, sim-user-service, sim-payment-service, sim-inventory-service]
+
+  # Policy engine for remediation decisions; the backend fails closed if it cannot be reached.
+  opa:
+    image: openpolicyagent/opa:1.10.1
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    volumes:
+      - ./infrastructure/opa:/policies:ro
+    mem_limit: 128m
+
+  # Builds the image candidate code runs in; it is never run as a service.
+  sandbox-exec:
+    build:
+      context: ./sandbox
+      dockerfile: Dockerfile.exec
+    image: nexus-aegis-sandbox-exec
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+  # The only service with the Docker socket. On an internal network with no route out.
+  sandbox-runner:
+    build: ./sandbox
+    image: nexus-aegis-sandbox-runner
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?run scripts/setup_env.py}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add: ["${DOCKER_GID:-0}"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges"]
+    depends_on:
+      sandbox-exec: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8200/health',timeout=3)"]
+      interval: 10s
+      retries: 10
+    mem_limit: 128m
+    networks: [sandbox]
+
+  mcp:
+    <<: *backend
+    command: ["python", "-m", "app.mcp_server"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',8100),timeout=3)"]
+      interval: 10s
+      retries: 10
+    mem_limit: 384m
+    networks: [default, sandbox]
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    networks: [default, sandbox]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      sim-api-gateway: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys;sys.exit(time.time()-os.path.getmtime('/tmp/worker-heartbeat')>30)"]
+      interval: 10s
+      retries: 6
+    mem_limit: 384m
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: nexus_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:?run scripts/setup_env.py}
+      POSTGRES_DB: nexus
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    ports: ["127.0.0.1:55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nexus_owner -d nexus"]
+      interval: 3s
+      retries: 40
+    mem_limit: 512m
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+    mem_limit: 128m
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports: ["127.0.0.1:58025:8025", "127.0.0.1:51025:1025"]
+    mem_limit: 64m
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *backend-env
+      NEXUS_MIGRATION_DATABASE_URL: postgresql+asyncpg://nexus_owner:${OWNER_DB_PASSWORD}@postgres:5432/nexus
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      # Trust X-Forwarded-For only from the edge proxy, which overwrites it.
+      FORWARDED_ALLOW_IPS: 172.31.250.10
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    networks: [default, sandbox]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=3)"]
+      interval: 5s
+      retries: 20
+    mem_limit: 512m
+
+  web:
+    build:
+      context: ./frontend
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 384m
+
+  edge:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./infrastructure/docker/edge.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:8080"]
+    depends_on:
+      web: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/login"]
+      interval: 5s
+      retries: 20
+    mem_limit: 64m
+    networks:
+      default:
+        ipv4_address: 172.31.250.10
+
+  # Optional: docker compose --profile observability up -d   (with OTLP_ENDPOINT set, see .env.example)
+  otel-collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./infrastructure/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    mem_limit: 256m
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.17.0
+    volumes: ["./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    mem_limit: 384m
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.7.11
+    mem_limit: 384m
+  tempo:
+    profiles: [observability]
+    image: grafana/tempo:2.10.11
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes: ["./infrastructure/observability/tempo.yaml:/etc/tempo.yaml:ro"]
+    mem_limit: 512m
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.3.3
+    # Refuses to start with Grafana's default password.
+    entrypoint: ["/bin/sh", "-c", '[ -n "$$GF_SECURITY_ADMIN_PASSWORD" ] || { echo "Set GRAFANA_PASSWORD (scripts/setup_env.py)"; exit 1; }; exec /run.sh']
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/nexus.json
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3030}:3000"]
+    mem_limit: 512m
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+          ip_range: 172.31.250.128/25
+  # Only the backend and the sandbox runner; no route to the outside world.
+  sandbox:
+    internal: true
+
+volumes:
+  pgdata:

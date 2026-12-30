@@ -1,0 +1,404 @@
+# Remediation sandboxing needs a Docker socket and is not deployed here: with no NEXUS_SANDBOX_URL,
+# the platform refuses to execute code and code-patch actions stay unavailable.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app: migrate
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+      - name: migrate
+        image: nexus-aegis-backend
+        imagePullPolicy: IfNotPresent
+        command:
+        - alembic
+        - upgrade
+        - head
+        env:
+        - name: OWNER_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: OWNER_DB_PASSWORD
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: APP_DB_PASSWORD
+        - name: NEXUS_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: NEXUS_JWT_SECRET
+        - name: NEXUS_SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: NEXUS_DATABASE_URL
+          value: postgresql+asyncpg://nexus_app:$(APP_DB_PASSWORD)@postgres:5432/nexus
+        - name: NEXUS_REDIS_URL
+          value: redis://redis:6379/0
+        - name: NEXUS_SMTP_HOST
+          value: mailpit
+        - name: NEXUS_OPA_URL
+          value: http://opa:8181
+        - name: NEXUS_WEB_ORIGIN
+          value: http://nexus.localtest.me
+        - name: NEXUS_PUBLIC_URL
+          value: http://nexus.localtest.me
+        - name: NEXUS_MIGRATION_DATABASE_URL
+          value: postgresql+asyncpg://nexus_owner:$(OWNER_DB_PASSWORD)@postgres:5432/nexus
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: api
+        image: nexus-aegis-backend
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: APP_DB_PASSWORD
+        - name: NEXUS_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: NEXUS_JWT_SECRET
+        - name: NEXUS_SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: NEXUS_DATABASE_URL
+          value: postgresql+asyncpg://nexus_app:$(APP_DB_PASSWORD)@postgres:5432/nexus
+        - name: NEXUS_REDIS_URL
+          value: redis://redis:6379/0
+        - name: NEXUS_SMTP_HOST
+          value: mailpit
+        - name: NEXUS_OPA_URL
+          value: http://opa:8181
+        - name: NEXUS_WEB_ORIGIN
+          value: http://nexus.localtest.me
+        - name: NEXUS_PUBLIC_URL
+          value: http://nexus.localtest.me
+        - name: FORWARDED_ALLOW_IPS
+          value: '*'
+        resources:
+          requests:
+            cpu: 50m
+            memory: 512Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet: &id001
+            path: /health/ready
+            port: 8000
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          httpGet: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app: api
+spec:
+  selector:
+    app: api
+  ports:
+  - port: 8000
+    targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: worker
+        image: nexus-aegis-backend
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: APP_DB_PASSWORD
+        - name: NEXUS_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: NEXUS_JWT_SECRET
+        - name: NEXUS_SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: NEXUS_DATABASE_URL
+          value: postgresql+asyncpg://nexus_app:$(APP_DB_PASSWORD)@postgres:5432/nexus
+        - name: NEXUS_REDIS_URL
+          value: redis://redis:6379/0
+        - name: NEXUS_SMTP_HOST
+          value: mailpit
+        - name: NEXUS_OPA_URL
+          value: http://opa:8181
+        - name: NEXUS_WEB_ORIGIN
+          value: http://nexus.localtest.me
+        - name: NEXUS_PUBLIC_URL
+          value: http://nexus.localtest.me
+        resources:
+          requests:
+            cpu: 50m
+            memory: 512Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        command:
+        - python
+        - -m
+        - app.worker
+        readinessProbe:
+          exec: &id001
+            command:
+            - python
+            - -c
+            - import os,time,sys;sys.exit(time.time()-os.path.getmtime('/tmp/worker-heartbeat')>30)
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          exec: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+  strategy:
+    type: Recreate
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  labels:
+    app: mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp
+  template:
+    metadata:
+      labels:
+        app: mcp
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: mcp
+        image: nexus-aegis-backend
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: APP_DB_PASSWORD
+        - name: NEXUS_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: NEXUS_JWT_SECRET
+        - name: NEXUS_SIM_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexus-secrets
+              key: SIM_TOKEN
+        - name: NEXUS_DATABASE_URL
+          value: postgresql+asyncpg://nexus_app:$(APP_DB_PASSWORD)@postgres:5432/nexus
+        - name: NEXUS_REDIS_URL
+          value: redis://redis:6379/0
+        - name: NEXUS_SMTP_HOST
+          value: mailpit
+        - name: NEXUS_OPA_URL
+          value: http://opa:8181
+        - name: NEXUS_WEB_ORIGIN
+          value: http://nexus.localtest.me
+        - name: NEXUS_PUBLIC_URL
+          value: http://nexus.localtest.me
+        resources:
+          requests:
+            cpu: 50m
+            memory: 384Mi
+          limits:
+            memory: 384Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        command:
+        - python
+        - -m
+        - app.mcp_server
+        ports:
+        - containerPort: 8100
+        readinessProbe:
+          tcpSocket: &id001
+            port: 8100
+          periodSeconds: 5
+          failureThreshold: 6
+        livenessProbe:
+          tcpSocket: *id001
+          periodSeconds: 15
+          failureThreshold: 6
+          initialDelaySeconds: 30
+      volumes:
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  labels:
+    app: mcp
+spec:
+  selector:
+    app: mcp
+  ports:
+  - port: 8100
+    targetPort: 8100

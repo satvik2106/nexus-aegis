@@ -1,0 +1,25 @@
+receivers:
+  otlp:
+    protocols:
+      http: { endpoint: 0.0.0.0:4318 }
+processors:
+  batch: {}
+connectors:
+  # Request, error and duration metrics for every span, including agent steps and tool calls in the worker.
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [5ms, 25ms, 100ms, 500ms, 1s, 5s, 30s]
+    dimensions:
+      - name: agent.name
+      - name: tool.name
+    metrics_flush_interval: 5s
+exporters:
+  otlp_http/tempo: { endpoint: "http://tempo:4318" }
+  otlp_http/loki: { endpoint: "http://loki:3100/otlp" }
+  prometheus: { endpoint: 0.0.0.0:8889 }
+service:
+  pipelines:
+    traces: { receivers: [otlp], processors: [batch], exporters: [otlp_http/tempo, spanmetrics] }
+    metrics: { receivers: [spanmetrics], processors: [batch], exporters: [prometheus] }
+    logs: { receivers: [otlp], processors: [batch], exporters: [otlp_http/loki] }
