@@ -71,7 +71,7 @@ Last full verification: 2026-12-30. 64 backend tests, 7 frontend unit tests, 4 b
 - [x] Security scan — no vulnerabilities, secrets or Semgrep findings (one Semgrep rule timed out on `agents/graph.py`)
 - [x] `scripts/demo.py` runs all five scenarios
 - [x] API, data model, security, demo, resume and interview documents
-- [ ] CI workflow run on GitHub (written, never run)
+- [x] CI on GitHub Actions: all 5 jobs pass (2026-12-30)
 - [ ] Kubernetes deployment to a cluster (never applied)
 - [ ] `terraform apply` (never applied)
 - [ ] Claude provider against the live API (no automated test, never run)

@@ -116,7 +116,7 @@ Security scans: `scripts/security-scan.sh`. API and data-model docs: `python scr
 
 [Kubernetes](infrastructure/kubernetes/README.md) (manifests validated with kubeconform, not deployed to a
 cluster) · [Terraform](infrastructure/terraform/README.md) (never applied) ·
-[GitHub Actions](.github/workflows/ci.yml) (not yet run: the repository has not been pushed).
+[GitHub Actions](.github/workflows/ci.yml) (passing: lint, tests, browser tests, security scan and infrastructure checks).
 
 ## Honest limits
 
